@@ -1,38 +1,53 @@
-# DataMap v1 API Contract (Frozen for Frontend ↔ Backend Integration)
+# DataMap API Contract v1.0 (Implemented Reference)
 
-Base URL: `/api/v1` (existing `/api/health`, `/api/scans`, `/api/mask` remain intact for backward compatibility).
-
-All uploaded raw files live only in short-lived temporary session storage and are deleted on session completion or expiry. PostgreSQL stores **metadata, hashes, findings metadata, and Release Receipts only** — never raw spreadsheet cell values.
-
----
-
-## Endpoints Summary
-
-| Method | Endpoint | Pillar | Purpose |
-|---|---|---|---|
-| `GET` | `/api/v1/health` | — | Health check |
-| `POST` | `/api/v1/scans` | 1 | Upload 2–3 CSV/single-sheet XLSX files (`≤10 MB`, `≤50,000 rows`), compute SHA-256 hashes, create session |
-| `GET` | `/api/v1/scans/{id}` | 1 | Session status, expiry, uploaded file metadata |
-| `GET` | `/api/v1/scans/{id}/findings` | 1 | Direct PII, misleading-header flags, USN branch/year clues, free-text remarks hits (masked previews only) |
-| `GET` | `/api/v1/scans/{id}/linkage` | 2 | Candidate join keys with `matchedCount`, `leftDistinctCount`, `rightDistinctCount`, `coverageForward`, `coverageReverse`, `jaccard`, `direction`, `status` |
-| `POST` | `/api/v1/scans/{id}/linkage/confirm` | 2 | Confirm or reject `NEEDS_REVIEW` links |
-| `POST` | `/api/v1/scans/{id}/replay` | 2 | Uniqueness metrics, smallest equivalence group, and live step-by-step Replay filter counts |
-| `POST` | `/api/v1/scans/{id}/purpose` | 3 | Submit recipient, purpose template, approved release fields, and sensitive-scheme review decision |
-| `POST` | `/api/v1/scans/{id}/release` | 4 | Transform (remove, mask, amount bands, `k=5` suppression), export formula-neutralised CSV, run post-release re-test, create Release Receipt |
-| `GET` | `/api/v1/releases/{id}` | 4 | Release summary + before/after verification results |
-| `GET` | `/api/v1/releases/{id}/download` | 4 | Download protected CSV (`text/csv`) |
-| `GET` | `/api/v1/releases/{id}/receipt` | 4 | 1-page metadata-only Release Receipt |
-| `DELETE` | `/api/v1/scans/{id}` | Sec | Delete temporary session files immediately |
+- **Machine-readable OpenAPI 3.1 specification:** [openapi.yaml](openapi.yaml) (exported from live Springdoc `/v3/api-docs.yaml`)
+- **Base URL:** `/api/v1` (backward-compatible legacy routes `/api/health`, `/api/scans`, `/api/mask` remain intact)
+- **Transport & Headers:** `snake_case` JSON, explicit `null` keys, `X-Request-Id`, `X-Session-Expires-At` (30 min sliding TTL), `Cache-Control: no-store`, and `FRONTEND_ORIGIN`-restricted CORS.
+- **Privacy Guarantee (SP-1 – SP-7):** Uploaded spreadsheets and parsed rows live strictly in volatile in-memory session storage (`SessionStore`), never on disk (`spring.servlet.multipart.file-size-threshold=15MB`), never in logs, and never in PostgreSQL. PostgreSQL stores metadata-only `release_receipts` (plus legacy scan summary metrics).
 
 ---
 
-## Key Rules Enforced Across All Endpoints
+## Endpoints Summary (All 25 Contract v1.0 Routes)
 
-1. **Multi-file limits:** 2–3 files per scan session, CSV or single-sheet XLSX only (no `.xls`, multi-sheet workbooks, PDF, or Word), `≤10 MB` and `≤50,000 rows` per file.
-2. **No raw PII in UI previews, logs, or PostgreSQL:** `maskedSamples` only (e.g. `XXXX-XXXX-1234`, `98XXXXXX10`).
-3. **Directional linkage:** Never return a bare percentage. Every link returns numerator, both denominators, forward/reverse coverage, Jaccard, direction, and status (`STRONG_CANDIDATE`, `NEEDS_REVIEW`, `WEAK`).
-4. **Live Replay counts:** Computed dynamically from real filters on the reference dataset (`synthetic_admissions.csv`), never hardcoded.
-5. **Formula-injection safety:** Exported CSV cells starting with `=`, `+`, `-`, or `@` are neutralised; original uploaded files are never modified.
-6. **Honest Receipt:** `ReleaseReceipt` always lists `testsPerformed`, `testsNotPerformed`, `suppressionTargetK: 5` (noted as target, not an anonymity guarantee), and `verdict` (`PASSED_TESTED_SCENARIOS` or `NEEDS_CHANGES`).
+| # | Method | Path | State Required | Next State | Purpose |
+|---|---|---|---|---|---|
+| 1 | `GET` | `/api/v1/health` | — | — | Service, ruleset version (`sha256:...`), persistence status |
+| 2 | `GET` | `/api/v1/config` | — | — | Limits, recipient types, `k` presets, QI visibility, persistence stores |
+| 3 | `POST` | `/api/v1/sessions` | — | `CREATED` | Create isolated in-memory session (128-bit URL-safe `session_id`) |
+| 4 | `GET` | `/api/v1/sessions/{sid}` | any | — | Rehydrate session snapshot & `next_step` |
+| 5 | `DELETE` | `/api/v1/sessions/{sid}` | any | `GONE` | Immediately purge session bytes, rows, and exports from RAM |
+| 6 | `POST` | `/api/v1/sessions/{sid}/files` | any | `UPLOADED` | Upload 1–3 CSV / single-sheet XLSX files (`<=10 MB`, macro/zip-bomb safe) |
+| 7 | `GET` | `/api/v1/sessions/{sid}/files` | `CREATED` | — | List uploaded file summaries & column headers |
+| 8 | `GET` | `/api/v1/sessions/{sid}/files/{fid}` | `UPLOADED` | — | Single uploaded file metadata |
+| 9 | `DELETE` | `/api/v1/sessions/{sid}/files/{fid}` | `UPLOADED` | `UPLOADED`/`CREATED` | Remove file (clears downstream scan/link/purpose/exports) |
+| 10 | `POST` | `/api/v1/sessions/{sid}/scan` | `UPLOADED` | `SCANNED` | Run pure Java Stage 2 detection (Verhoeff Aadhaar, PAN, Mobile, Email, Roll No, Free-Text) |
+| 11 | `GET` | `/api/v1/sessions/{sid}/scan` | `SCANNED` | — | Re-read scan findings (one entry per column, cleared traps included) |
+| 12 | `POST` | `/api/v1/sessions/{sid}/link` | `SCANNED` | `LINKED` | Discover cross-file join keys, QI sets, per-file & left-joined risk metrics |
+| 13 | `GET` | `/api/v1/sessions/{sid}/link` | `LINKED` | — | Re-read linkage & risk result |
+| 14 | `GET` | `/api/v1/sessions/{sid}/risk/rows` | `LINKED` | — | List riskiest rows (`?file_id=...&limit=1..100`) for Replay target picker |
+| 15 | `POST` | `/api/v1/sessions/{sid}/replay` | `LINKED`, 2+ files | — | Live sequential filter funnel (`steps` + `final_pool_size` + disclaimer) |
+| 16 | `PUT` | `/api/v1/sessions/{sid}/purpose` | `LINKED` | `PURPOSE_SET` | Declare recipient/purpose, evaluate blocking issues, propose transform plan |
+| 17 | `GET` | `/api/v1/sessions/{sid}/purpose` | `PURPOSE_SET` | — | Re-read current Purpose Lock assessment |
+| 18 | `POST` | `/api/v1/sessions/{sid}/exports` | `PURPOSE_SET` | `APPLIED` | Apply transform plan on a copy, write formula-safe CSV, re-scan/re-link, issue receipt |
+| 19 | `GET` | `/api/v1/sessions/{sid}/exports` | `APPLIED` | — | List session exports (newest first) |
+| 20 | `GET` | `/api/v1/sessions/{sid}/exports/{eid}` | `APPLIED` | — | Fetch export verification (`before_metrics`, `after_metrics`, `tests_run`, `tests_not_run`) |
+| 21 | `GET` | `/api/v1/sessions/{sid}/exports/{eid}/download` | `APPLIED` | — | Download protected CSV with `X-Content-SHA256` & `X-DataMap-Verdict` |
+| 22 | `GET` | `/api/v1/sessions/{sid}/exports/{eid}/receipt` | `APPLIED` | — | Fetch metadata-only Release Receipt (`?format=json` or `html` with strict CSP) |
+| 23 | `GET` | `/api/v1/sessions/{sid}/files/{fid}/preview` | `LINKED` | — | Masked preview of uploaded file rows (`?limit=1..20`) |
+| 24 | `GET` | `/api/v1/sessions/{sid}/exports/{eid}/preview` | `APPLIED` | — | Preview protected export rows (`?limit=1..20`) |
+| 25 | `GET` | `/api/v1/receipts/{release_id}` | — | — | Retrieve persisted receipt after session deletion/expiry (`?format=json` or `html`) |
 
-See `frontend/src/types/v1.ts` for exact TypeScript request/response schemas and `frontend/src/services/mockV1.ts` for mock payloads used by Frontend while Backend endpoints are implemented.
+---
+
+## Error Envelope (Section 8)
+
+All `/api/v1/**` errors (including unmapped routes, wrong HTTP methods, malformed JSON, and oversized multipart payloads) return:
+
+```json
+{
+  "code": "STATE_CONFLICT",
+  "message": "Step requires state SCANNED but current state is UPLOADED.",
+  "request_id": "req_8f2c1a904e1b",
+  "details": { "required_state": "SCANNED", "current_state": "UPLOADED" }
+}
+```

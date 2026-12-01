@@ -1,0 +1,47 @@
+limits:
+  max_files: 3
+  max_file_bytes: 10485760
+  max_rows: 200000
+  max_columns: 100
+  allowed_extensions: [".csv", ".xlsx"]
+  session_ttl_minutes: 30
+  max_purpose_chars: 500
+  max_replay_facts: 10
+
+small_group_limit: 10
+show_quasi_identifier_values: true
+
+recipient_types:
+  - id: external_research
+    preset: research_body
+  - id: internal
+    preset: internal_department
+  - id: public
+    preset: public_release
+
+presets:
+  - id: internal_department
+    k: 3
+  - id: research_body
+    k: 5
+  - id: public_release
+    k: 10
+
+quasi_identifier_hints:
+  - department
+  - batch
+  - gender
+  - category
+  - scheme
+  - amount_inr
+  - dob
+  - pincode
+
+non_quasi_identifier_traps:
+  - application_no
+  - exam_seat_no
+  - placement_code
+  - academic_year
+  - company
+  - package_lpa
+  - offer_date

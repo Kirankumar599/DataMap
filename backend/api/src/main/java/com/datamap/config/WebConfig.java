@@ -23,6 +23,14 @@ public class WebConfig implements WebMvcConfigurer {
             .allowedOrigins(allowedOrigins)
             .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
             .allowedHeaders("*")
+            .exposedHeaders(
+                "X-Request-Id",
+                "X-Session-Expires-At",
+                "Content-Disposition",
+                "X-Content-SHA256",
+                "X-DataMap-Verdict",
+                "Location"
+            )
             .allowCredentials(true);
     }
 

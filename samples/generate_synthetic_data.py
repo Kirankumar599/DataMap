@@ -1,23 +1,25 @@
 """
-Deterministic Synthetic Dataset Generator for DataMap: Privacy Release Gate.
+Deterministic Synthetic Dataset Generator for DataMap (API Contract v1.0 Section 12 Golden Fixtures).
 
-Generates three fictional, synthetic college spreadsheets plus value-level ground_truth.json:
-  1. synthetic_admissions.csv  (400 rows) — internal reference population
-  2. synthetic_scholarships.csv (240 rows) — proposed release dataset
-  3. synthetic_placements.csv   (120 rows) — auxiliary recipient dataset
-  4. ground_truth.json                     — column-level & value-level ground truth
+Generates:
+  - admissions.csv   (400 rows, 10 columns)
+  - scholarships.csv (240 rows,  6 columns)
+  - placements.csv   (120 rows, 10 columns)
+  Total: 26 columns across 3 synthetic files.
+  - ground_truth.csv  (26 rows: expected scan findings per column)
+  - ground_truth.json (column-level, value-level, linkage, Replay T1 row_ref, and post-release targets)
 
-Every record is 100% fictional and synthetically generated using a fixed random seed.
+All records are 100% fictional and synthetically generated with a fixed seed.
 """
 
 import csv
 import json
 import random
+from collections import Counter
 from pathlib import Path
 
 SEED = 20261201
 
-# Verhoeff tables (matches com.datamap.engine.checksum.VerhoeffChecksum)
 _D = [
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     [1, 2, 3, 4, 0, 6, 7, 8, 9, 5],
@@ -54,13 +56,12 @@ def verhoeff_make_valid(prefix_11: str) -> str:
         cand = prefix_11 + str(d)
         if verhoeff_validate(cand):
             return cand
-    raise RuntimeError("Failed to compute Verhoeff digit")
+    raise RuntimeError("Failed to compute Verhoeff check digit")
 
 
 def verhoeff_make_invalid(prefix_11: str) -> str:
     valid_d = int(verhoeff_make_valid(prefix_11)[-1])
-    bad_d = (valid_d + 3) % 10
-    cand = prefix_11 + str(bad_d)
+    cand = prefix_11 + str((valid_d + 3) % 10)
     assert not verhoeff_validate(cand)
     return cand
 
@@ -78,74 +79,54 @@ LAST_NAMES = [
     "Murthy", "Naik", "Patil", "Prasad", "Rao", "Reddy", "Sharma", "Shetty", "Swamy",
 ]
 
-DEPARTMENTS = ["CS", "EC", "ME", "CV", "IS"]
-YEARS = ["22", "23", "24"]
-CATEGORIES = ["GM", "OBC", "SC", "ST"]
-
 SCHEMES_GENERAL = ["Merit Excellence Grant", "Need-Based Tuition Aid", "State Academic Bursary"]
-SCHEMES_CATEGORY = {
-    "SC": "SC/ST Post-Matric Scholarship",
-    "ST": "SC/ST Post-Matric Scholarship",
-    "OBC": "OBC Welfare Stipend",
-}
 COMPANIES = ["Apex Systems", "Beacon Analytics", "Crest Engineering", "Delta Circuits", "Vertex Cloud"]
 
 
 def make_pan(rng: random.Random, last_name: str) -> str:
-    # Standard synthetic PAN shape: [A-Z]{3}P[surname_initial][0-9]{4}[A-Z]
     letters = "ABCDEFGHJKLMNPQRSTUVWXYZ"
     p1 = "".join(rng.choice(letters) for _ in range(3))
-    entity = "P"
     p5 = last_name[0].upper()
     digits = f"{rng.randint(1000, 9999)}"
     last = rng.choice(letters)
-    return f"{p1}{entity}{p5}{digits}{last}"
+    return f"{p1}P{p5}{digits}{last}"
 
 
 def generate():
     rng = random.Random(SEED)
     out_dir = Path(__file__).resolve().parent
 
-    # Construct exact 400-row Replay profile in admissions:
-    # Total = 400
-    # ME total = 70 -> inside ME:
-    #   year=24 total = 24 -> inside (ME, 24):
-    #       Female total = 4 -> inside (ME, 24, Female):
-    #           ST = 1, SC = 1, OBC = 1, GM = 1
-    #       Male total = 20 -> non-ST/varied categories
-    #   year=23/22 in ME = 46 rows
-    # Non-ME departments (CS, EC, CV, IS) = 330 rows
+    # Exact 400-row Replay profile in admissions.csv:
+    # Total = 400; ME = 70; (ME, batch=2024) = 24; (ME, 2024, F) = 4; (ME, 2024, F, ST) = 1 (T1)
+    # Also include 6 BT students in admissions so scholarships.csv can have a 6-row BT cell (R5).
     profiles = []
-
-    # 1) ME + 24 + Female (4 rows, exactly 1 ST)
+    # ME + 2024 + F (4 rows, exactly 1 ST)
     for cat in ["ST", "SC", "OBC", "GM"]:
-        profiles.append(("ME", "24", "Female", cat))
-
-    # 2) ME + 24 + Male (20 rows)
+        profiles.append(("ME", "2024", "F", cat))
+    # ME + 2024 + M (20 rows)
     for i in range(20):
-        cat = ["GM", "OBC", "SC", "GM", "OBC"][i % 5]
-        profiles.append(("ME", "24", "Male", cat))
-
-    # 3) ME + (22 or 23) (46 rows) -> total ME = 4 + 20 + 46 = 70
+        profiles.append(("ME", "2024", "M", ["GM", "OBC", "SC", "GM", "OBC"][i % 5]))
+    # ME + 2022/2023 (46 rows) -> ME total = 70
     for i in range(46):
-        yr = "23" if i < 24 else "22"
-        gen = "Female" if i % 2 == 0 else "Male"
+        yr = "2023" if i < 24 else "2022"
+        gen = "F" if i % 2 == 0 else "M"
         cat = ["GM", "OBC", "SC", "ST"][i % 4]
         profiles.append(("ME", yr, gen, cat))
-
-    # 4) Remaining 330 rows across CS, EC, CV, IS
+    # BT (6 rows, all batch 2023/2022) -> enables 6-row BT cell in scholarships.csv
+    for i in range(6):
+        profiles.append(("BT", "2023" if i < 3 else "2022", "F" if i % 2 == 0 else "M", ["GM", "OBC"][i % 2]))
+    # Remaining 324 rows across CS, EC, CV, IS
     other_depts = ["CS", "EC", "CV", "IS"]
-    for i in range(330):
+    for i in range(324):
         dept = other_depts[i % 4]
-        yr = YEARS[i % 3]
-        gen = "Female" if i % 3 == 0 else "Male"
+        yr = ["2022", "2023", "2024"][i % 3]
+        gen = "F" if i % 3 == 0 else "M"
         cat = ["GM", "OBC", "SC", "ST"][i % 4]
         profiles.append((dept, yr, gen, cat))
 
     assert len(profiles) == 400
     rng.shuffle(profiles)
 
-    # Track unique phones/emails/aadhaar-like/app-ids
     used_phones = set()
     used_aadhaar = set()
     used_app_ids = set()
@@ -153,175 +134,161 @@ def generate():
 
     def next_phone() -> str:
         while True:
-            lead = rng.choice(["6", "7", "8", "9"])
-            num = lead + "".join(str(rng.randint(0, 9)) for _ in range(9))
+            num = rng.choice(["6", "7", "8", "9"]) + "".join(str(rng.randint(0, 9)) for _ in range(9))
             if num not in used_phones:
                 used_phones.add(num)
                 return num
 
     def next_aadhaar_like() -> str:
         while True:
-            lead = str(rng.randint(2, 9))
-            p11 = lead + "".join(str(rng.randint(0, 9)) for _ in range(10))
+            p11 = str(rng.randint(2, 9)) + "".join(str(rng.randint(0, 9)) for _ in range(10))
             val = verhoeff_make_valid(p11)
             if val not in used_aadhaar:
                 used_aadhaar.add(val)
-                return f"{val[:4]}-{val[4:8]}-{val[8:]}"
+                return f"{val[:4]} {val[4:8]} {val[8:]}"
 
     def next_bad_app_id() -> str:
         while True:
-            lead = str(rng.randint(2, 9))
-            p11 = lead + "".join(str(rng.randint(0, 9)) for _ in range(10))
+            p11 = str(rng.randint(2, 9)) + "".join(str(rng.randint(0, 9)) for _ in range(10))
             val = verhoeff_make_invalid(p11)
             if val not in used_app_ids:
                 used_app_ids.add(val)
                 return val
 
     admissions = []
-    for idx, (dept, yr, gender, cat) in enumerate(profiles, start=1):
-        key = (dept, yr)
+    t1_adm_index = None
+    for idx, (dept, batch, gender, cat) in enumerate(profiles):
+        yr2 = batch[2:]
+        key = (dept, yr2)
         dept_yr_serial[key] = dept_yr_serial.get(key, 0) + 1
         serial = dept_yr_serial[key]
-        usn = f"1VV{yr}{dept}{serial:03d}"
+        usn = f"1VV{yr2}{dept}{serial:03d}"
 
-        fname = rng.choice(FIRST_NAMES_F if gender == "Female" else FIRST_NAMES_M)
+        fname = rng.choice(FIRST_NAMES_F if gender == "F" else FIRST_NAMES_M)
         lname = rng.choice(LAST_NAMES)
-        full_name = f"{fname} {lname}"
-        dob_year = 2000 + int(yr) - 18
-        dob = f"{dob_year}-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
         mobile = next_phone()
         email = f"{fname.lower()}.{lname.lower()}{serial}@campus-example.edu"
-        aadhaar_like = next_aadhaar_like()
-        app_id = next_bad_app_id()
 
         admissions.append({
-            "name": full_name,
-            "USN": usn,
+            "usn": usn,
+            "student_name": f"{fname} {lname}",
             "department": dept,
+            "batch": batch,
             "gender": gender,
-            "DOB": dob,
             "category": cat,
-            # Misleading header (R10): looks neutral, holds Aadhaar-like Verhoeff numbers
-            "student_ref_code": aadhaar_like,
+            "ref_id": next_aadhaar_like(),
             "mobile": mobile,
             "email": email,
-            # Negative trap (R9): 12 digits failing Verhoeff
-            "application_id": app_id,
+            "application_no": next_bad_app_id(),
         })
+        if dept == "ME" and batch == "2024" and gender == "F" and cat == "ST":
+            t1_adm_index = idx
 
-    # Verify exact Replay counts on admissions
+    assert t1_adm_index is not None
+    t1_usn = admissions[t1_adm_index]["usn"]
+    t1_adm_row_ref = f"r_{t1_adm_index}"
+
+    # Verify Replay on admissions.csv
     f1 = [r for r in admissions if r["department"] == "ME"]
-    f2 = [r for r in f1 if r["USN"][3:5] == "24"]
-    f3 = [r for r in f2 if r["gender"] == "Female"]
+    f2 = [r for r in f1 if r["batch"] == "2024"]
+    f3 = [r for r in f2 if r["gender"] == "F"]
     f4 = [r for r in f3 if r["category"] == "ST"]
-    assert (len(admissions), len(f1), len(f2), len(f3), len(f4)) == (400, 70, 24, 4, 1), (
-        f"Replay mismatch: {(len(admissions), len(f1), len(f2), len(f3), len(f4))}"
-    )
+    assert (len(admissions), len(f1), len(f2), len(f3), len(f4)) == (400, 70, 24, 4, 1)
 
-    # Select 240 rows for scholarships (ensure the unique ME+24+Female+ST target is included,
-    # plus a mix of large and small quasi-identifier groups < 5)
-    target_row = f4[0]
-    remaining = [r for r in admissions if r["USN"] != target_row["USN"]]
-    rng.shuffle(remaining)
-    schol_base = [target_row] + remaining[:239]
+    # Build 240 rows for scholarships.csv:
+    # - Include T1 (unique on department, scheme, amount_inr)
+    # - Include all 6 BT students (so BT has size 6 for R5 small_group_limit = 10)
+    # - Fill remaining 233 rows from other admissions rows (ensuring >= 23 unique rows on (department, scheme, amount_inr))
+    bt_rows = [r for r in admissions if r["department"] == "BT"]
+    t1_row = admissions[t1_adm_index]
+    pool_rest = [r for r in admissions if r["department"] != "BT" and r["usn"] != t1_usn]
+    rng.shuffle(pool_rest)
+    schol_base = [t1_row] + bt_rows + pool_rest[:233]
+    assert len(schol_base) == 240
     rng.shuffle(schol_base)
 
+    # Exactly 8 phones and 3 emails in remarks across scholarships.csv (Section 12 golden fixture)
+    remark_phone_indices = set(range(10, 90, 10))[:8] if False else {5, 19, 33, 47, 61, 75, 89, 103}
+    remark_email_indices = {12, 54, 118}
+    assert len(remark_phone_indices) == 8 and len(remark_email_indices) == 3
+
     scholarships = []
-    planted_remarks_values = []
-    for row_num, adm in enumerate(schol_base, start=1):
+    planted_remarks = []
+    t1_sch_row_ref = None
+    for idx, adm in enumerate(schol_base):
+        if adm["usn"] == t1_usn:
+            t1_sch_row_ref = f"r_{idx}"
+
         cat = adm["category"]
-        # Plant category-revealing schemes on eligible rows (R7) + general schemes
-        if cat in SCHEMES_CATEGORY and (row_num % 3 != 0):
-            scheme = SCHEMES_CATEGORY[cat]
+        if adm["department"] == "BT":
+            scheme = "Merit Excellence Grant"
+            amount_inr = 25000
+        elif cat in ("SC", "ST"):
+            scheme = "SC/ST Post-Matric Scholarship"
+            amount_inr = 47850 if adm["usn"] == t1_usn else (15000 + idx * 125 if idx < 30 else 22000)
+        elif cat == "OBC":
+            scheme = "OBC Welfare Stipend"
+            amount_inr = 16000 + idx * 110 if idx < 30 else 18000
         else:
-            scheme = rng.choice(SCHEMES_GENERAL)
+            scheme = "Merit Excellence Grant"
+            amount_inr = 14000 + idx * 95 if idx < 30 else 20000
 
-        # Mix banded-friendly amounts + unique exact amounts (R4) + small groups < 5 (R5)
-        if adm["USN"] == target_row["USN"]:
-            exact_amount = 47850
-        elif row_num <= 18:
-            # Exact unique/rare amounts for R4/R5 testing
-            exact_amount = 15000 + row_num * 375
-        else:
-            exact_amount = rng.choice([12000, 15000, 18000, 22000, 25000, 30000, 35000, 42000])
+        yr2 = adm["batch"][2:]
+        acad_year = f"{adm['batch']}-{int(yr2) + 1:02d}"
 
-        acad_year = f"20{adm['USN'][3:5]}-{int(adm['USN'][3:5]) + 1:02d}"
-
-        # Plant phone/email inside free-text remarks on 28 rows (R6)
         remark = "Verified for term disbursement"
-        if row_num % 9 == 0:
+        if idx in remark_phone_indices:
             remark = f"Alternate contact shared by guardian: {adm['mobile']}"
-            planted_remarks_values.append({
-                "file": "synthetic_scholarships.csv",
-                "row": row_num,
-                "column": "remarks",
-                "type": "PHONE",
-                "value": adm["mobile"],
-            })
-        elif row_num % 13 == 0:
+            planted_remarks.append({"row_index": idx, "row_ref": f"r_{idx}", "type": "phone", "value": adm["mobile"]})
+        elif idx in remark_email_indices:
             remark = f"Follow up via {adm['email']} before disbursement"
-            planted_remarks_values.append({
-                "file": "synthetic_scholarships.csv",
-                "row": row_num,
-                "column": "remarks",
-                "type": "EMAIL",
-                "value": adm["email"],
-            })
-        elif row_num % 29 == 0:
-            alt_phone = next_phone()
-            remark = f"Call {alt_phone} or mail {adm['email']} for receipt"
-            planted_remarks_values.append({
-                "file": "synthetic_scholarships.csv",
-                "row": row_num,
-                "column": "remarks",
-                "type": "PHONE",
-                "value": alt_phone,
-            })
-            planted_remarks_values.append({
-                "file": "synthetic_scholarships.csv",
-                "row": row_num,
-                "column": "remarks",
-                "type": "EMAIL",
-                "value": adm["email"],
-            })
+            planted_remarks.append({"row_index": idx, "row_ref": f"r_{idx}", "type": "email", "value": adm["email"]})
 
         scholarships.append({
-            "USN": adm["USN"],
+            "usn": adm["usn"],
             "department": adm["department"],
             "scheme": scheme,
-            "exact_amount": exact_amount,
+            "amount_inr": amount_inr,
             "academic_year": acad_year,
             "remarks": remark,
         })
 
-    # Select 120 rows for placements from scholarships (100% USN overlap across all 3 files!)
-    schol_by_usn = {r["USN"]: r for r in admissions}
+    # Verify uniqueness & BT group count on scholarships
+    dept_counts = Counter(r["department"] for r in scholarships)
+    assert dept_counts["BT"] == 6
+    qi_counts = Counter((r["department"], r["scheme"], r["amount_inr"]) for r in scholarships)
+    unique_schol_rows = sum(1 for r in scholarships if qi_counts[(r["department"], r["scheme"], r["amount_inr"])] == 1)
+    assert unique_schol_rows >= 20, f"Expected >=20 unique rows, got {unique_schol_rows}"
+    assert qi_counts[(
+        scholarships[int(t1_sch_row_ref.split("_")[1])]["department"],
+        scholarships[int(t1_sch_row_ref.split("_")[1])]["scheme"],
+        scholarships[int(t1_sch_row_ref.split("_")[1])]["amount_inr"],
+    )] == 1
+
+    # Select 120 rows for placements.csv from scholarships (100% USN overlap with f1 & f2)
+    # 96 of 120 contact_no match admissions.mobile (0.80); 24 are distinct mobiles
     plac_base = schol_base[:120]
-    # Ensure 96 of 120 contacts match admissions mobile (80% overlap), 24 are distinct mobiles
     placements = []
-    for idx, adm in enumerate(plac_base, start=1):
-        lname = adm["name"].split()[-1]
-        contact = adm["mobile"] if idx <= 96 else next_phone()
-        pan = make_pan(rng, lname)
-        # Negative trap (R9): 10-digit exam seat number starting with 1-5 (not mobile)
-        exam_seat = f"{rng.randint(1, 5)}{rng.randint(100000000, 999999999)}"
-        # Negative trap: 10-character non-PAN code
-        plac_code = f"PLMNT24{idx:03d}"
+    for idx, adm in enumerate(plac_base):
+        lname = adm["student_name"].split()[-1]
+        contact_no = adm["mobile"] if idx < 96 else next_phone()
+        pan_no = make_pan(rng, lname)
+        exam_seat_no = f"{rng.randint(1, 5)}{rng.randint(100000000, 999999999)}"
+        placement_code = f"PLMNT24{idx + 1:03d}"
 
         placements.append({
-            "USN": adm["USN"],
-            "student_name": adm["name"],
+            "usn": adm["usn"],
+            "student_name": adm["student_name"],
             "department": adm["department"],
             "company": rng.choice(COMPANIES),
             "package_lpa": round(rng.uniform(4.2, 14.5), 2),
             "offer_date": f"2025-{rng.randint(1, 5):02d}-{rng.randint(10, 28):02d}",
-            "contact_number": contact,
-            "PAN": pan,
-            "exam_seat_number": exam_seat,
-            "placement_code": plac_code,
+            "contact_no": contact_no,
+            "pan_no": pan_no,
+            "exam_seat_no": exam_seat_no,
+            "placement_code": placement_code,
         })
 
-    # Write CSV files
     def write_csv(filename: str, rows: list[dict]):
         path = out_dir / filename
         with path.open("w", newline="", encoding="utf-8") as f:
@@ -329,97 +296,90 @@ def generate():
             writer.writeheader()
             writer.writerows(rows)
 
-    write_csv("synthetic_admissions.csv", admissions)
-    write_csv("synthetic_scholarships.csv", scholarships)
-    write_csv("synthetic_placements.csv", placements)
+    write_csv("admissions.csv", admissions)
+    write_csv("scholarships.csv", scholarships)
+    write_csv("placements.csv", placements)
 
-    # Compute ground truth USN clues
-    usn_clues = []
-    for fname, rows in [
-        ("synthetic_admissions.csv", admissions),
-        ("synthetic_scholarships.csv", scholarships),
-        ("synthetic_placements.csv", placements),
-    ]:
-        for r_idx, row in enumerate(rows, start=1):
-            usn = row["USN"]
-            usn_clues.append({
-                "file": fname,
-                "row": r_idx,
-                "column": "USN",
-                "type": "USN_CLUE",
-                "year": f"20{usn[3:5]}",
-                "branch": usn[5:7],
-            })
+    # Canonical ground_truth.csv: 26 rows (one per column across f1, f2, f3)
+    gt_columns = [
+        # f1: admissions.csv (10 cols)
+        ("f1", "admissions.csv", 1, "usn", "true", "roll_number", "high", "roll_number_encoding", "Direct + USN encoding"),
+        ("f1", "admissions.csv", 2, "student_name", "true", "name", "low", "", "Header hint recommended"),
+        ("f1", "admissions.csv", 3, "department", "false", "none", "", "", "Quasi-identifier"),
+        ("f1", "admissions.csv", 4, "batch", "false", "none", "", "", "Quasi-identifier"),
+        ("f1", "admissions.csv", 5, "gender", "false", "none", "", "", "Quasi-identifier"),
+        ("f1", "admissions.csv", 6, "category", "false", "none", "", "", "Quasi-identifier"),
+        ("f1", "admissions.csv", 7, "ref_id", "true", "aadhaar", "medium", "", "Misleading header + Verhoeff valid"),
+        ("f1", "admissions.csv", 8, "mobile", "true", "phone", "high", "", "Direct identifier"),
+        ("f1", "admissions.csv", 9, "email", "true", "email", "high", "", "Direct identifier"),
+        ("f1", "admissions.csv", 10, "application_no", "false", "none", "", "", "Trap: 12 digits failing Verhoeff"),
+        # f2: scholarships.csv (6 cols)
+        ("f2", "scholarships.csv", 1, "usn", "true", "roll_number", "high", "roll_number_encoding", "Direct + join key + USN encoding"),
+        ("f2", "scholarships.csv", 2, "department", "false", "none", "", "", "Quasi-identifier (includes 6-row BT cell)"),
+        ("f2", "scholarships.csv", 3, "scheme", "false", "none", "", "implies_social_category", "Quasi-identifier + social category clue"),
+        ("f2", "scholarships.csv", 4, "amount_inr", "false", "none", "", "", "Trap: numeric quasi-identifier"),
+        ("f2", "scholarships.csv", 5, "academic_year", "false", "none", "", "", "Non-PII attribute"),
+        ("f2", "scholarships.csv", 6, "remarks", "true", "free_text", "medium", "", "Free text with 8 phones and 3 emails"),
+        # f3: placements.csv (10 cols)
+        ("f3", "placements.csv", 1, "usn", "true", "roll_number", "high", "roll_number_encoding", "Direct + join key + USN encoding"),
+        ("f3", "placements.csv", 2, "student_name", "true", "name", "low", "", "Header hint recommended"),
+        ("f3", "placements.csv", 3, "department", "false", "none", "", "", "Non-PII attribute"),
+        ("f3", "placements.csv", 4, "company", "false", "none", "", "", "Non-PII attribute"),
+        ("f3", "placements.csv", 5, "package_lpa", "false", "none", "", "", "Non-PII attribute"),
+        ("f3", "placements.csv", 6, "offer_date", "false", "none", "", "", "Non-PII attribute"),
+        ("f3", "placements.csv", 7, "contact_no", "true", "phone", "high", "", "Direct identifier (96/120 match f1.mobile)"),
+        ("f3", "placements.csv", 8, "pan_no", "true", "pan", "high", "pan_holder_and_initial", "Direct identifier + PAN structural clue"),
+        ("f3", "placements.csv", 9, "exam_seat_no", "false", "none", "", "", "Trap: 10 digits failing mobile rule"),
+        ("f3", "placements.csv", 10, "placement_code", "false", "none", "", "", "Trap: 10 chars not PAN-shaped"),
+    ]
+    assert len(gt_columns) == 26
 
-    # Verify mobile overlap math
+    gt_csv_path = out_dir / "ground_truth.csv"
+    with gt_csv_path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["file_id", "file_name", "ordinal", "column", "flagged", "label", "confidence", "clue_type", "notes"])
+        w.writerows(gt_columns)
+
     adm_mobiles = {r["mobile"] for r in admissions}
-    plac_contacts = {r["contact_number"] for r in placements}
+    plac_contacts = {r["contact_no"] for r in placements}
     overlap_contacts = len(adm_mobiles & plac_contacts)
-    assert overlap_contacts == 96, f"Expected 96 overlap contacts, got {overlap_contacts}"
+    assert overlap_contacts == 96
 
     ground_truth = {
         "synthetic": True,
         "seed": SEED,
-        "disclaimer": "All records are fictional and synthetically generated for DataMap benchmark and demonstration.",
+        "disclaimer": "All records are fictional and synthetically generated for DataMap API Contract v1.0 Section 12 fixtures.",
         "files": {
-            "synthetic_admissions.csv": {"rows": len(admissions), "role": "reference_population", "released": False},
-            "synthetic_scholarships.csv": {"rows": len(scholarships), "role": "proposed_release", "released": True},
-            "synthetic_placements.csv": {"rows": len(placements), "role": "recipient_auxiliary", "released": False},
+            "admissions.csv": {"file_id": "f1", "rows": 400, "columns": 10},
+            "scholarships.csv": {"file_id": "f2", "rows": 240, "columns": 6},
+            "placements.csv": {"file_id": "f3", "rows": 120, "columns": 10},
         },
-        "column_level": {
-            "positive_columns": [
-                {"file": "synthetic_admissions.csv", "column": "student_ref_code", "type": "AADHAAR_LIKE", "scenario": "R10_misleading_header"},
-                {"file": "synthetic_admissions.csv", "column": "mobile", "type": "PHONE"},
-                {"file": "synthetic_admissions.csv", "column": "email", "type": "EMAIL"},
-                {"file": "synthetic_placements.csv", "column": "contact_number", "type": "PHONE"},
-                {"file": "synthetic_placements.csv", "column": "PAN", "type": "PAN", "scenario": "R8_structural_clue"},
-                {"file": "synthetic_scholarships.csv", "column": "remarks", "type": "FREE_TEXT_PHONE_EMAIL", "scenario": "R6_free_text"},
-                {"file": "all_three_files", "column": "USN", "type": "USN_CLUE", "scenario": "R1_and_usn_clue"},
-            ],
-            "negative_traps": [
-                {"file": "synthetic_admissions.csv", "column": "application_id", "reason": "12_digits_fails_verhoeff", "scenario": "R9"},
-                {"file": "synthetic_placements.csv", "column": "exam_seat_number", "reason": "10_digits_starts_1_to_5_not_mobile", "scenario": "R9"},
-                {"file": "synthetic_placements.csv", "column": "placement_code", "reason": "10_chars_not_pan_shaped", "scenario": "R9"},
-                {"file": "synthetic_scholarships.csv", "column": "exact_amount", "reason": "numeric_quasi_identifier_not_direct_pii", "scenario": "R4"},
-            ],
+        "t1_target": {
+            "usn": t1_usn,
+            "admissions_row_ref": t1_adm_row_ref,
+            "scholarships_row_ref": t1_sch_row_ref,
+            "replay_facts": ["department", "batch", "gender", "category"],
+            "expected_pool_sizes": [400, 70, 24, 4, 1],
         },
         "planted_linkage": {
-            "usn_overlap_placements_to_scholarships": {"matched": 120, "denominator": 120, "coverage": 1.0},
-            "usn_overlap_scholarships_to_admissions": {"matched": 240, "denominator": 240, "coverage": 1.0},
-            "mobile_overlap_placements_to_admissions": {
-                "matched": overlap_contacts,
-                "denominator_placements": 120,
-                "coverage_placements_to_admissions": 0.80,
-                "denominator_admissions": 400,
-                "coverage_admissions_to_placements": 0.24,
-            },
+            "usn_f2_to_f1": {"a_values": 240, "a_in_b": 240, "b_values": 400, "coverage_a_in_b": 1.0, "coverage_b_in_a": 0.6},
+            "usn_f3_to_f1": {"a_values": 120, "a_in_b": 120, "b_values": 400, "coverage_a_in_b": 1.0, "coverage_b_in_a": 0.3},
+            "contact_no_f3_to_mobile_f1": {"a_values": 120, "a_in_b": 96, "b_values": 400, "coverage_a_in_b": 0.8, "coverage_b_in_a": 0.24},
         },
-        "planted_replay_sequence": {
-            "target_usn": target_row["USN"],
-            "steps": [
-                {"filter": "ALL", "count": 400},
-                {"filter": "department=ME", "count": 70},
-                {"filter": "year=2024", "count": 24},
-                {"filter": "gender=Female", "count": 4},
-                {"filter": "category=ST", "count": 1},
-            ],
+        "scholarships_risk_metrics": {
+            "unique_rows_on_dept_scheme_amount": unique_schol_rows,
+            "bt_department_count": dept_counts["BT"],
         },
-        "value_level": {
-            "remarks_hits": planted_remarks_values,
-            "usn_clues_count": len(usn_clues),
-            "usn_clues": usn_clues,
-        },
+        "remarks_hits": planted_remarks,
     }
-
-    gt_path = out_dir / "ground_truth.json"
-    with gt_path.open("w", encoding="utf-8") as f:
+    with (out_dir / "ground_truth.json").open("w", encoding="utf-8") as f:
         json.dump(ground_truth, f, indent=2)
 
     print(
-        f"Generated 3 synthetic CSVs + ground_truth.json | "
-        f"Replay: 400 -> {len(f1)} -> {len(f2)} -> {len(f3)} -> {len(f4)} | "
-        f"Mobile overlap: {overlap_contacts}/120 (80%) | "
-        f"Remarks hits: {len(planted_remarks_values)} | USN clues: {len(usn_clues)}"
+        f"Section 12 fixtures ready | 26 columns | "
+        f"T1={t1_usn} (f1={t1_adm_row_ref}, f2={t1_sch_row_ref}) | "
+        f"Replay: 400->70->24->4->1 | Mobile: {overlap_contacts}/120 (0.80) | "
+        f"Remarks: 8 phones, 3 emails | Unique schol: {unique_schol_rows} | BT: {dept_counts['BT']}"
     )
 
 

@@ -1,0 +1,27 @@
+file_id,file_name,ordinal,column,flagged,label,confidence,clue_type,notes
+f1,admissions.csv,1,usn,true,roll_number,high,roll_number_encoding,Direct + USN encoding
+f1,admissions.csv,2,student_name,true,name,low,,Header hint recommended
+f1,admissions.csv,3,department,false,none,,,Quasi-identifier
+f1,admissions.csv,4,batch,false,none,,,Quasi-identifier
+f1,admissions.csv,5,gender,false,none,,,Quasi-identifier
+f1,admissions.csv,6,category,false,none,,,Quasi-identifier
+f1,admissions.csv,7,ref_id,true,aadhaar,medium,,Misleading header + Verhoeff valid
+f1,admissions.csv,8,mobile,true,phone,high,,Direct identifier
+f1,admissions.csv,9,email,true,email,high,,Direct identifier
+f1,admissions.csv,10,application_no,false,none,,,Trap: 12 digits failing Verhoeff
+f2,scholarships.csv,1,usn,true,roll_number,high,roll_number_encoding,Direct + join key + USN encoding
+f2,scholarships.csv,2,department,false,none,,,Quasi-identifier (includes 6-row BT cell)
+f2,scholarships.csv,3,scheme,false,none,,implies_social_category,Quasi-identifier + social category clue
+f2,scholarships.csv,4,amount_inr,false,none,,,Trap: numeric quasi-identifier
+f2,scholarships.csv,5,academic_year,false,none,,,Non-PII attribute
+f2,scholarships.csv,6,remarks,true,free_text,medium,,Free text with 8 phones and 3 emails
+f3,placements.csv,1,usn,true,roll_number,high,roll_number_encoding,Direct + join key + USN encoding
+f3,placements.csv,2,student_name,true,name,low,,Header hint recommended
+f3,placements.csv,3,department,false,none,,,Non-PII attribute
+f3,placements.csv,4,company,false,none,,,Non-PII attribute
+f3,placements.csv,5,package_lpa,false,none,,,Non-PII attribute
+f3,placements.csv,6,offer_date,false,none,,,Non-PII attribute
+f3,placements.csv,7,contact_no,true,phone,high,,Direct identifier (96/120 match f1.mobile)
+f3,placements.csv,8,pan_no,true,pan,high,pan_holder_and_initial,Direct identifier + PAN structural clue
+f3,placements.csv,9,exam_seat_no,false,none,,,Trap: 10 digits failing mobile rule
+f3,placements.csv,10,placement_code,false,none,,,Trap: 10 chars not PAN-shaped
