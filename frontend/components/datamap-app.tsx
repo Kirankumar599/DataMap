@@ -38,6 +38,10 @@ import {
 } from 'lucide-react'
 import {
   api,
+  type AiAnalysisResponse,
+  type AiAnalyzeRequest,
+  type AiScope,
+  type AiStatusResponse,
   type AppConfig,
   type ExportResult,
   type FileSummary,
@@ -52,6 +56,7 @@ import {
   type Transform,
   type TransformOp,
 } from '@/lib/datamap-api'
+import { AiConsentModal, AiLinkRiskPanel, AiPurposePanel, AiScanPanel } from '@/components/ai-insights-panels'
 
 type Stage = 0 | 1 | 2 | 3 | 4 | 5
 const stageNames = ['Upload data', 'Privacy scan', 'Link & risk', 'Purpose & plan', 'Apply & verify', 'Release receipt']
@@ -114,6 +119,15 @@ export default function DataMapApp() {
   const [edited, setEdited] = useState(false)
   const [notice, setNotice] = useState('')
   const [seconds, setSeconds] = useState(1800)
+  const [aiStatus, setAiStatus] = useState<AiStatusResponse | null>(null)
+  const [aiConsentGranted, setAiConsentGranted] = useState(false)
+  const [pendingAiRequest, setPendingAiRequest] = useState<AiAnalyzeRequest | null>(null)
+  const [aiBusyScope, setAiBusyScope] = useState<AiScope | null>(null)
+  const [aiErrors, setAiErrors] = useState<Partial<Record<AiScope, string>>>({})
+  const [aiScanResult, setAiScanResult] = useState<AiAnalysisResponse | null>(null)
+  const [aiLinkRiskResult, setAiLinkRiskResult] = useState<AiAnalysisResponse | null>(null)
+  const [aiPurposeResult, setAiPurposeResult] = useState<AiAnalysisResponse | null>(null)
+  const [lastReplayContext, setLastReplayContext] = useState<{ target: { file_id: string; row_ref: string }; facts: string[] } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   const syncDefaultNeededFields = useCallback(
@@ -149,6 +163,12 @@ export default function DataMapApp() {
         setPurpose(null)
         setExp(null)
         setReceipt(null)
+        setAiConsentGranted(false)
+        setAiScanResult(null)
+        setAiLinkRiskResult(null)
+        setAiPurposeResult(null)
+        setAiErrors({})
+        setLastReplayContext(null)
         setStage(0)
       }
       setErrorMsg(`${err.message}${err.request_id ? ` (Request ${err.request_id})` : ''}`)
@@ -197,6 +217,16 @@ export default function DataMapApp() {
       else if (s.progress.scanned) setStage(1)
       else setStage(0)
 
+      try {
+        const ai = await api.getSessionAi(id)
+        setAiConsentGranted(ai.consent_granted)
+        setAiScanResult(ai.scan)
+        setAiLinkRiskResult(ai.link_risk)
+        setAiPurposeResult(ai.purpose_recommendations)
+      } catch {
+        // AI hydration failure must never block core DataMap session loading
+      }
+
       return s
     },
     [syncDefaultNeededFields],
@@ -210,6 +240,12 @@ export default function DataMapApp() {
         if (!alive) return
         setBackendStatus(health.status === 'UP' ? (api.mode === 'MOCK' ? 'Demo API ready' : 'Backend connected') : 'Backend unavailable')
         setConfig(c)
+        api
+          .getAiStatus()
+          .then((status) => {
+            if (alive) setAiStatus(status)
+          })
+          .catch(() => {})
         let stored = sessionStorage.getItem('datamap_session_id')
         if (stored) {
           try {
@@ -285,6 +321,11 @@ export default function DataMapApp() {
       setPurpose(null)
       setExp(null)
       setReceipt(null)
+      setAiScanResult(null)
+      setAiLinkRiskResult(null)
+      setAiPurposeResult(null)
+      setAiErrors({})
+      setLastReplayContext(null)
       setStage(1)
       updateExpiry()
       setNotice('Three synthetic benchmark datasets (admissions, scholarships, placements) loaded. No real personal data used.')
@@ -308,6 +349,11 @@ export default function DataMapApp() {
         setPurpose(null)
         setExp(null)
         setReceipt(null)
+        setAiScanResult(null)
+        setAiLinkRiskResult(null)
+        setAiPurposeResult(null)
+        setAiErrors({})
+        setLastReplayContext(null)
       }
       setNotice(`${selected.length} dataset${selected.length > 1 ? 's' : ''} uploaded to this session.`)
     }
@@ -334,6 +380,11 @@ export default function DataMapApp() {
       setPurpose(null)
       setExp(null)
       setReceipt(null)
+      setAiScanResult(null)
+      setAiLinkRiskResult(null)
+      setAiPurposeResult(null)
+      setAiErrors({})
+      setLastReplayContext(null)
       setStage(0)
       setNotice('Dataset removed. Downstream analysis was cleared.')
     }
@@ -419,8 +470,52 @@ export default function DataMapApp() {
     setExp(null)
     setReceipt(null)
     setPreviewData(null)
+    setAiConsentGranted(false)
+    setPendingAiRequest(null)
+    setAiScanResult(null)
+    setAiLinkRiskResult(null)
+    setAiPurposeResult(null)
+    setAiErrors({})
+    setLastReplayContext(null)
     setStage(0)
     setNotice('Session deleted. Your uploaded data and exports were purged from server memory.')
+  }
+
+  const executeAiAnalysis = async (req: AiAnalyzeRequest, explicitConsent: boolean) => {
+    if (!sid) return
+    setAiBusyScope(req.scope)
+    setAiErrors((prev) => ({ ...prev, [req.scope]: '' }))
+    try {
+      const res = await api.analyzeWithAi(sid, { ...req, consent_granted: explicitConsent || aiConsentGranted })
+      if (explicitConsent || res.consent_granted) {
+        setAiConsentGranted(true)
+      }
+      if (req.scope === 'SCAN') setAiScanResult(res)
+      else if (req.scope === 'LINK_RISK') setAiLinkRiskResult(res)
+      else if (req.scope === 'PURPOSE_RECOMMENDATIONS') setAiPurposeResult(res)
+      updateExpiry()
+    } catch (e) {
+      const err = e as Error & { code?: string; request_id?: string }
+      if (err.code === 'AI_CONSENT_REQUIRED') {
+        setPendingAiRequest(req)
+      } else {
+        const suffix = [err.code, err.request_id ? `Request ${err.request_id}` : ''].filter(Boolean).join(' · ')
+        setAiErrors((prev) => ({
+          ...prev,
+          [req.scope]: suffix ? `${err.message || 'AI analysis failed.'} [${suffix}]` : err.message || 'AI analysis failed.',
+        }))
+      }
+    } finally {
+      setAiBusyScope(null)
+    }
+  }
+
+  const requestAiAnalysis = (req: AiAnalyzeRequest) => {
+    if (!aiConsentGranted) {
+      setPendingAiRequest(req)
+      return
+    }
+    void executeAiAnalysis(req, false)
   }
 
   const startFresh = async () => {
@@ -768,6 +863,12 @@ export default function DataMapApp() {
                 setQuery={setQuery}
                 onSelect={setSelectedFinding}
                 persistence={config?.persistence}
+                aiStatus={aiStatus}
+                aiResult={aiScanResult}
+                aiBusy={aiBusyScope === 'SCAN'}
+                aiError={aiErrors.SCAN || ''}
+                onAnalyzeAi={() => requestAiAnalysis({ scope: 'SCAN' })}
+                onDismissAiError={() => setAiErrors((p) => ({ ...p, SCAN: '' }))}
               />
             )}
 
@@ -781,6 +882,19 @@ export default function DataMapApp() {
                 onLink={linkNow}
                 onPreviewFile={openFilePreview}
                 onNext={() => loadStage(3)}
+                aiStatus={aiStatus}
+                aiResult={aiLinkRiskResult}
+                aiBusy={aiBusyScope === 'LINK_RISK'}
+                aiError={aiErrors.LINK_RISK || ''}
+                lastReplayContext={lastReplayContext}
+                onReplayRun={setLastReplayContext}
+                onAnalyzeAi={() =>
+                  requestAiAnalysis({
+                    scope: 'LINK_RISK',
+                    replay: lastReplayContext || undefined,
+                  })
+                }
+                onDismissAiError={() => setAiErrors((p) => ({ ...p, LINK_RISK: '' }))}
               />
             )}
 
@@ -800,6 +914,20 @@ export default function DataMapApp() {
                 setNeeded={setNeeded}
                 busy={busy}
                 onSubmit={purposeNow}
+                aiStatus={aiStatus}
+                aiResult={aiPurposeResult}
+                aiBusy={aiBusyScope === 'PURPOSE_RECOMMENDATIONS'}
+                aiError={aiErrors.PURPOSE_RECOMMENDATIONS || ''}
+                onAnalyzeAi={() =>
+                  requestAiAnalysis({
+                    scope: 'PURPOSE_RECOMMENDATIONS',
+                    file_id: activeFile,
+                    recipient_type: recipient,
+                    needed_fields: needed,
+                    threshold_preset: preset,
+                  })
+                }
+                onDismissAiError={() => setAiErrors((p) => ({ ...p, PURPOSE_RECOMMENDATIONS: '' }))}
               />
             )}
 
@@ -818,6 +946,20 @@ export default function DataMapApp() {
                 onResetExport={() => setExp(null)}
                 onPreviewExport={openExportPreview}
                 onReceipt={() => setStage(5)}
+                aiStatus={aiStatus}
+                aiResult={aiPurposeResult}
+                aiBusy={aiBusyScope === 'PURPOSE_RECOMMENDATIONS'}
+                aiError={aiErrors.PURPOSE_RECOMMENDATIONS || ''}
+                onAnalyzeAi={() =>
+                  requestAiAnalysis({
+                    scope: 'PURPOSE_RECOMMENDATIONS',
+                    file_id: purpose?.file_id || activeFile,
+                    recipient_type: recipient,
+                    needed_fields: needed,
+                    threshold_preset: purpose?.preset || preset,
+                  })
+                }
+                onDismissAiError={() => setAiErrors((p) => ({ ...p, PURPOSE_RECOMMENDATIONS: '' }))}
               />
             )}
 
@@ -979,6 +1121,19 @@ export default function DataMapApp() {
         </div>
       )}
 
+      {pendingAiRequest && (
+        <AiConsentModal
+          aiStatus={aiStatus}
+          busy={aiBusyScope !== null}
+          onCancel={() => setPendingAiRequest(null)}
+          onConfirm={() => {
+            const req = pendingAiRequest
+            setPendingAiRequest(null)
+            void executeAiAnalysis(req, true)
+          }}
+        />
+      )}
+
       {busy && (
         <div className="busy-indicator">
           <LoaderCircle className="spin" size={15} />
@@ -1001,6 +1156,12 @@ function ScanScreen({
   setQuery,
   onSelect,
   persistence,
+  aiStatus,
+  aiResult,
+  aiBusy,
+  aiError,
+  onAnalyzeAi,
+  onDismissAiError,
 }: {
   scan: ScanResult | null
   files: FileSummary[]
@@ -1013,6 +1174,12 @@ function ScanScreen({
   setQuery: (v: string) => void
   onSelect: (f: Finding) => void
   persistence?: AppConfig['persistence']
+  aiStatus: AiStatusResponse | null
+  aiResult: AiAnalysisResponse | null
+  aiBusy: boolean
+  aiError: string
+  onAnalyzeAi: () => void
+  onDismissAiError: () => void
 }) {
   const [fileFilter, setFileFilter] = useState('all')
   const findings = scan?.findings || []
@@ -1140,6 +1307,14 @@ function ScanScreen({
           Showing {visible.length} of {findings.length} columns <span>Scan completed in {(scan.duration_ms / 1000).toFixed(2)} seconds</span>
         </div>
       </div>
+      <AiScanPanel
+        aiStatus={aiStatus}
+        result={aiResult}
+        busy={aiBusy}
+        error={aiError}
+        onAnalyze={onAnalyzeAi}
+        onDismissError={onDismissAiError}
+      />
       <div className="screen-bottom">
         <p>
           <Shield size={15} />
@@ -1176,6 +1351,14 @@ function LinkScreen({
   onLink,
   onPreviewFile,
   onNext,
+  aiStatus,
+  aiResult,
+  aiBusy,
+  aiError,
+  lastReplayContext,
+  onReplayRun,
+  onAnalyzeAi,
+  onDismissAiError,
 }: {
   sid: string
   link: LinkResult | null
@@ -1185,6 +1368,14 @@ function LinkScreen({
   onLink: () => void
   onPreviewFile: (fid: string, name: string) => void
   onNext: () => void
+  aiStatus: AiStatusResponse | null
+  aiResult: AiAnalysisResponse | null
+  aiBusy: boolean
+  aiError: string
+  lastReplayContext: { target: { file_id: string; row_ref: string }; facts: string[] } | null
+  onReplayRun: (ctx: { target: { file_id: string; row_ref: string }; facts: string[] }) => void
+  onAnalyzeAi: () => void
+  onDismissAiError: () => void
 }) {
   if (!link) {
     return (
@@ -1348,8 +1539,18 @@ function LinkScreen({
             </div>
           ))}
         </div>
-        <ReplayCard sid={sid} link={link} files={files} maxFacts={maxReplayFacts} />
+        <ReplayCard sid={sid} link={link} files={files} maxFacts={maxReplayFacts} onReplayRun={onReplayRun} />
       </div>
+
+      <AiLinkRiskPanel
+        aiStatus={aiStatus}
+        result={aiResult}
+        busy={aiBusy}
+        error={aiError}
+        hasReplay={Boolean(lastReplayContext)}
+        onAnalyze={onAnalyzeAi}
+        onDismissError={onDismissAiError}
+      />
 
       <div className="screen-bottom">
         <p>
@@ -1369,7 +1570,19 @@ function InfoIcon() {
   return <CircleHelp size={17} />
 }
 
-function ReplayCard({ sid, link, files, maxFacts }: { sid: string; link: LinkResult; files: FileSummary[]; maxFacts: number }) {
+function ReplayCard({
+  sid,
+  link,
+  files,
+  maxFacts,
+  onReplayRun,
+}: {
+  sid: string
+  link: LinkResult
+  files: FileSummary[]
+  maxFacts: number
+  onReplayRun: (ctx: { target: { file_id: string; row_ref: string }; facts: string[] }) => void
+}) {
   const [targetFileId, setTargetFileId] = useState(link.base_file_id || files[0]?.file_id || 'f1')
   const [selected, setSelected] = useState('')
   const [result, setResult] = useState<ReplayResult | null>(null)
@@ -1413,6 +1626,7 @@ function ReplayCard({ sid, link, files, maxFacts }: { sid: string; link: LinkRes
     setError('')
     try {
       setResult(await api.replay(sid, { file_id: targetFileId, row_ref: selected }, facts))
+      onReplayRun({ target: { file_id: targetFileId, row_ref: selected }, facts })
     } catch (e) {
       setResult(null)
       setError((e as Error).message)
@@ -1527,6 +1741,12 @@ function PurposeScreen({
   setNeeded,
   busy,
   onSubmit,
+  aiStatus,
+  aiResult,
+  aiBusy,
+  aiError,
+  onAnalyzeAi,
+  onDismissAiError,
 }: {
   config: AppConfig | null
   files: FileSummary[]
@@ -1542,10 +1762,17 @@ function PurposeScreen({
   setNeeded: (v: string[]) => void
   busy: boolean
   onSubmit: () => void
+  aiStatus: AiStatusResponse | null
+  aiResult: AiAnalysisResponse | null
+  aiBusy: boolean
+  aiError: string
+  onAnalyzeAi: () => void
+  onDismissAiError: () => void
 }) {
   const active = files.find((f) => f.file_id === activeFile) || files[0]
   return (
-    <div className="purpose-layout">
+    <>
+      <div className="purpose-layout">
       <div className="card form-card">
         <div className="card-heading">
           <div>
@@ -1666,7 +1893,16 @@ function PurposeScreen({
           <span>Purpose metadata may be included in the release receipt.</span>
         </div>
       </aside>
-    </div>
+      </div>
+      <AiPurposePanel
+        aiStatus={aiStatus}
+        result={aiResult}
+        busy={aiBusy}
+        error={aiError}
+        onAnalyze={onAnalyzeAi}
+        onDismissError={onDismissAiError}
+      />
+    </>
   )
 }
 
@@ -1684,6 +1920,12 @@ function ApplyScreen({
   onResetExport,
   onPreviewExport,
   onReceipt,
+  aiStatus,
+  aiResult,
+  aiBusy,
+  aiError,
+  onAnalyzeAi,
+  onDismissAiError,
 }: {
   purpose: PurposeResult | null
   scan: ScanResult | null
@@ -1698,6 +1940,12 @@ function ApplyScreen({
   onResetExport: () => void
   onPreviewExport: (eid: string, label: string) => void
   onReceipt: () => void
+  aiStatus: AiStatusResponse | null
+  aiResult: AiAnalysisResponse | null
+  aiBusy: boolean
+  aiError: string
+  onAnalyzeAi: () => void
+  onDismissAiError: () => void
 }) {
   if (!purpose) {
     return (
@@ -1957,6 +2205,14 @@ function ApplyScreen({
           <ArrowRight size={15} />
         </button>
       </div>
+      <AiPurposePanel
+        aiStatus={aiStatus}
+        result={aiResult}
+        busy={aiBusy}
+        error={aiError}
+        onAnalyze={onAnalyzeAi}
+        onDismissError={onDismissAiError}
+      />
     </>
   )
 }
